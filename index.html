@@ -168,6 +168,7 @@
     #printArea .wk td{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-weight:800}
     #printArea tr{page-break-inside:avoid}
   }
+.sug-card{border:2px solid #E5D9FF;background:linear-gradient(135deg,#F7F2FF,#FFFFFF)}.sug-hint{font-size:13px;color:var(--soft);margin:4px 0 10px}.sug-thread{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}.sug-msg{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 10px;font-size:14px;max-width:92%}.sug-msg.ai{background:#F1EAFF;border-color:#DCCBFF;align-self:flex-end}.sug-msg small{display:block;color:var(--soft);font-size:11.5px;margin-bottom:2px}#sugTxt{width:100%;min-height:70px;border:2px solid var(--line);border-radius:10px;padding:8px;font:inherit;box-sizing:border-box}.sug-row{display:flex;gap:8px;margin-top:8px;justify-content:flex-end;flex-wrap:wrap}.sug-row select{border:2px solid var(--line);border-radius:10px;padding:6px 8px;font:inherit}
 </style>
 </head>
 <body>
@@ -24002,7 +24003,9 @@ function renderDay(el){
   state.day = x.date;
   var idx = state.dane.dni.indexOf(x);
   var prev = state.dane.dni[idx - 1], next = state.dane.dni[idx + 1];
-  var coms = state.komentarze.filter(function(c){ return c.dzien === x.date; });
+  var isSugC = function(c){ return c.autor === '✨ AI' || /^💬 Sugestia/.test(c.tresc || ''); };
+  var coms = state.komentarze.filter(function(c){ return c.dzien === x.date && !isSugC(c); });
+  var sug = state.komentarze.filter(function(c){ return c.dzien === x.date && isSugC(c); });
   var html = '<div class="dayhead"><button class="btn b-line b-sm" id="pd"' + (prev ? '' : ' disabled') + '>◀</button>' +
     '<h2>' + dowOf(x.date) + ', ' + dmy(x.date) + '</h2>' +
     '<button class="btn b-line b-sm" id="nd"' + (next ? '' : ' disabled') + '>▶</button>' +
@@ -24015,6 +24018,12 @@ function renderDay(el){
   if(!x.free){
     html += '<div class="acts"><div class="act-card act-m"><h3>✏️ RANO · przy stoliku</h3>' + actFormHtml(x.rano, 'rano') + '</div>' +
       '<div class="act-card act-a"><h3>🎵 POPOŁUDNIE · muzyczno-ruchowe</h3>' + actFormHtml(x.popoludnie, 'popoludnie') + '</div></div>';
+  }
+  if(!x.free){
+    html += '<div class="card sug-card"><b>✨ Sugestie zmian – AI poprawi plan</b><div class="sug-hint">Napisz, co chcesz zmienić, np. „rano zamiast malowania zróbmy zabawę z ciastoliną” albo „dodaj piosenkę o zimie”. AI wprowadzi zmiany w planie, a Ty je sprawdzisz.</div>' +
+      (sug.length ? '<div class="sug-thread">' + sug.map(function(c){ var ai = c.autor === '✨ AI'; return '<div class="sug-msg' + (ai ? ' ai' : '') + '"><small>' + esc(c.autor) + ' · ' + fmtTime(c.czas) + '</small><div>' + esc(ai ? String(c.tresc).replace(/^✨\s*/, '') : String(c.tresc).replace(/^💬 Sugestia[^:]*:\s*/, '')) + '</div></div>'; }).join('') + '</div>' : '') +
+      '<textarea id="sugTxt" placeholder="Co zmienić? Napisz zwyczajnie, jak do koleżanki…"></textarea>' +
+      '<div class="sug-row"><select id="sugZakres"><option value="dzien">Tylko ten dzień</option><option value="tydzien">Cały tydzień</option></select><button class="btn b-ai b-sm" id="sugGo">✨ Wprowadź zmiany</button></div></div>';
   }
   html += '<div class="card comments"><b>💬 Komentarze do tego dnia</b>' +
     (coms.length ? coms.map(function(c){ return '<div class="c' + (c.rozwiazany ? ' res' : '') + '"><b>' + esc(c.autor) + '</b><small>' + fmtTime(c.czas) + (c.rozwiazany ? ' · załatwione' : '') + '</small><div>' + esc(c.tresc) + '</div>' +
@@ -24052,6 +24061,26 @@ function renderDay(el){
     var t = $('#comTxt').value.trim(); if(!t) return;
     api.call('comment', { miesiac: state.month, dzien: x.date, tresc: t }).then(function(r){ state.komentarze.push(r.komentarz); renderMain(); renderBanners(); toast('Dodano komentarz.'); }).catch(function(e){ toast(e.message); });
   };
+  if($('#sugGo')) $('#sugGo').onclick = function(){ sugApply(x, this); };
+}
+function sugApply(x, btn){
+  var t = (($('#sugTxt') || {}).value || '').trim(); if(!t){ toast('Wpisz, co zmienić.'); return; }
+  if(state.busy) return;
+  var zak = $('#sugZakres') ? $('#sugZakres').value : 'dzien';
+  var days = zak === 'tydzien' ? state.dane.dni.filter(function(d){ return !d.free && weekKeyOf(d.date) === weekKeyOf(x.date); }) : [x];
+  if(!days.length) days = [x];
+  var hist = state.komentarze.filter(function(c){ return days.some(function(d){ return d.date === c.dzien; }) && (c.autor === '✨ AI' || /^💬 Sugestia/.test(c.tresc || '')); }).map(function(c){ return c.autor + ': ' + c.tresc; });
+  state.busy = true; var label = btn.innerHTML; btn.disabled = true; btn.innerHTML = '✨ Wprowadzam zmiany…';
+  api.call('ai_zmiany', { miesiac: state.month, dzien: x.date, uwagi: t, historia: hist,
+    dni: days.map(function(d){ return { date: d.date, dow: dowOf(d.date), topic: d.topic, celDnia: d.celDnia, rano: d.rano, popoludnie: d.popoludnie }; }) })
+  .then(function(r){
+    var n = 0;
+    (r.dni || []).forEach(function(nd){ var d = nd && findDay(nd.date); if(d && !d.free && days.indexOf(d) >= 0 && applyAi(d, nd)) n++; });
+    (r.komentarze || []).forEach(function(c){ if(c) state.komentarze.push(c); });
+    state.busy = false;
+    renderMain(); renderBanners();
+    toast(n ? '✨ Zmieniono ' + (n === 1 ? '1 dzień' : n + ' dni') + ' – sprawdź plan.' : 'AI nic nie zmieniło – przeczytaj odpowiedź.', 5000);
+  }).catch(function(e){ state.busy = false; toast(e.message, 6000); if(document.body.contains(btn)){ btn.disabled = false; btn.innerHTML = label; } });
 }
 
 /* ---------- piosenki i szablony do druku ---------- */
