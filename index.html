@@ -23932,6 +23932,11 @@ function renderOverview(el){
   var html = '<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
     '<div style="flex:1;min-width:220px"><b>Rano:</b> zajęcia przy stoliku – plastyczne, sensoryczne, manipulacyjne, eksperymenty, kulinarne.<br><b>Popołudnie:</b> zajęcia muzyczno-ruchowe.</div>' +
     aiMonthBox(empty) + '</div>';
+  var msug = state.komentarze.filter(function(c){ return !c.dzien && (c.autor === '✨ AI' || /^💬 Sugestia/.test(c.tresc || '')); });
+  html += '<div class="card sug-card"><b>✨ Sugestie i zmiany w planie na ' + esc(monthLabel(state.month)) + '</b><div class="sug-hint">Napisz, co chcesz zmienić w planie, np. „w piątki rano zróbmy zajęcia kulinarne”, „w drugim tygodniu więcej zabaw z chustą animacyjną” albo „zamień wszystkie zajęcia z farbami na kredki”. AI wprowadzi zmiany, a Ty je sprawdzisz.</div>' +
+    (msug.length ? '<div class="sug-thread">' + msug.slice(-12).map(function(c){ var ai = c.autor === '✨ AI'; return '<div class="sug-msg' + (ai ? ' ai' : '') + '"><small>' + esc(c.autor) + ' · ' + fmtTime(c.czas) + '</small><div style="white-space:pre-line">' + esc(ai ? String(c.tresc).replace(/^✨\s*/, '') : String(c.tresc).replace(/^💬 Sugestia[^:]*:\s*/, '')) + '</div></div>'; }).join('') + '</div>' : '') +
+    '<textarea id="msugTxt" placeholder="Co zmienić w planie? Napisz zwyczajnie…"></textarea>' +
+    '<div class="sug-row"><select id="msugZakres"><option value="all">Cały miesiąc</option>' + weeks.map(function(w){ var d = w.days.filter(function(x){ return !x.free; }); return d.length ? '<option value="' + w.key + '">Tydzień ' + ROMAN[w.idx] + ' (' + dm(d[0].date) + '–' + dm(d[d.length - 1].date) + ')</option>' : ''; }).join('') + '</select><button class="btn b-ai b-sm" id="msugGo">✨ Wprowadź zmiany</button></div><div id="msugProg" class="sug-hint" style="text-align:right;margin:6px 0 0"></div></div>';
   weeks.forEach(function(w){
     var col = WEEK_COLORS[w.idx % WEEK_COLORS.length];
     html += '<div class="week"><div class="week-h" style="background:' + col[0] + ';color:' + col[1] + '">TYDZIEŃ ' + ROMAN[w.idx] +
@@ -23950,7 +23955,8 @@ function renderOverview(el){
     html += '</div>';
   });
   el.innerHTML = html;
-  $$('.drow[data-day]', el).forEach(function(r){ r.onclick = function(){ state.day = r.getAttribute('data-day'); state.view = 'dzien'; renderTabs(); renderMain(); window.scrollTo(0, 0); }; });
+  if($('#msugGo')) $('#msugGo').onclick = function(){ monthSugApply(this); };
+  $('.drow[data-day]', el).forEach(function(r){ r.onclick = function(){ state.day = r.getAttribute('data-day'); state.view = 'dzien'; renderTabs(); renderMain(); window.scrollTo(0, 0); }; });
   $$('input[data-week]', el).forEach(function(inp){ inp.oninput = function(){ state.dane.tygodnie[inp.getAttribute('data-week')] = inp.value; markDirty(null); }; });
   $$('[data-wai]', el).forEach(function(b){ b.onclick = function(){ aiWeekTitle(b.getAttribute('data-wai'), b); }; });
   if($('#aiAll')) $('#aiAll').onclick = function(){ aiMonth(empty ? 'puste' : 'wszystkie'); };
@@ -24062,6 +24068,41 @@ function renderDay(el){
     api.call('comment', { miesiac: state.month, dzien: x.date, tresc: t }).then(function(r){ state.komentarze.push(r.komentarz); renderMain(); renderBanners(); toast('Dodano komentarz.'); }).catch(function(e){ toast(e.message); });
   };
   if($('#sugGo')) $('#sugGo').onclick = function(){ sugApply(x, this); };
+}
+function monthSugApply(btn){
+  var t = (($('#msugTxt') || {}).value || '').trim(); if(!t){ toast('Wpisz, co zmienić.'); return; }
+  if(state.busy) return;
+  var zak = $('#msugZakres') ? $('#msugZakres').value : 'all';
+  var weeks = weeksOf(state.dane).filter(function(w){ return zak === 'all' || w.key === zak; });
+  var chunks = weeks.map(function(w){ return { w: w, days: w.days.filter(function(x){ return !x.free; }) }; }).filter(function(c){ return c.days.length; });
+  if(!chunks.length){ toast('Brak dni do zmiany.'); return; }
+  var zakTxt = zak === 'all' ? 'cały miesiąc' : 'tydzień ' + ROMAN[chunks[0].w.idx];
+  if(chunks.length > 1 && !confirm('AI przejrzy ' + chunks.length + ' tygodni po kolei – to potrwa kilka minut. Nie zamykaj karty. Kontynuować?')) return;
+  var hist = state.komentarze.filter(function(c){ return !c.dzien && (c.autor === '✨ AI' || /^💬 Sugestia/.test(c.tresc || '')); }).slice(-6).map(function(c){ return c.autor + ': ' + c.tresc; });
+  state.busy = true; var label = btn.innerHTML; btn.disabled = true;
+  var prog = $('#msugProg');
+  var changed = [], answers = [], i = 0;
+  function step(){
+    if(i >= chunks.length) return Promise.resolve();
+    var ch = chunks[i];
+    btn.innerHTML = '✨ Zmieniam… ' + (chunks.length > 1 ? (i + 1) + ' z ' + chunks.length : '');
+    if(prog) prog.textContent = 'Tydzień ' + ROMAN[ch.w.idx] + ' – AI pracuje…';
+    return api.call('ai_zmiany', { miesiac: state.month, dzien: ch.days[0].date, uwagi: t, historia: hist, cicho: true,
+      dni: ch.days.map(function(d){ return { date: d.date, dow: dowOf(d.date), topic: d.topic, celDnia: d.celDnia, rano: d.rano, popoludnie: d.popoludnie }; }) })
+    .then(function(r){
+      (r.dni || []).forEach(function(nd){ var d = nd && findDay(nd.date); if(d && !d.free && ch.days.indexOf(d) >= 0 && applyAi(d, nd)) changed.push(d.date); });
+      if(r.odpowiedz) answers.push((chunks.length > 1 ? 'Tydzień ' + ROMAN[ch.w.idx] + ': ' : '') + r.odpowiedz);
+    }, function(e){ answers.push((chunks.length > 1 ? 'Tydzień ' + ROMAN[ch.w.idx] + ': ' : '') + 'błąd – ' + e.message); })
+    .then(function(){ i++; return step(); });
+  }
+  step().then(function(){
+    return api.call('ai_zmiany_log', { miesiac: state.month, uwagi: t, zakres: zakTxt, odpowiedz: answers.join('\n'), daty: changed.map(dm) })
+      .then(function(r){ (r.komentarze || []).forEach(function(c){ if(c) state.komentarze.push(c); }); }, function(){});
+  }).then(function(){
+    state.busy = false;
+    renderMain(); renderBanners();
+    toast(changed.length ? '✨ Zmieniono ' + changed.length + (changed.length === 1 ? ' dzień' : ' dni') + ' – sprawdź plan.' : 'AI nic nie zmieniło – przeczytaj odpowiedź.', 6000);
+  });
 }
 function sugApply(x, btn){
   var t = (($('#sugTxt') || {}).value || '').trim(); if(!t){ toast('Wpisz, co zmienić.'); return; }
