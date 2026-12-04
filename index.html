@@ -23956,7 +23956,7 @@ function renderOverview(el){
   });
   el.innerHTML = html;
   if($('#msugGo')) $('#msugGo').onclick = function(){ monthSugApply(this); };
-  $('.drow[data-day]', el).forEach(function(r){ r.onclick = function(){ state.day = r.getAttribute('data-day'); state.view = 'dzien'; renderTabs(); renderMain(); window.scrollTo(0, 0); }; });
+  $$('.drow[data-day]', el).forEach(function(r){ r.onclick = function(){ state.day = r.getAttribute('data-day'); state.view = 'dzien'; renderTabs(); renderMain(); window.scrollTo(0, 0); }; });
   $$('input[data-week]', el).forEach(function(inp){ inp.oninput = function(){ state.dane.tygodnie[inp.getAttribute('data-week')] = inp.value; markDirty(null); }; });
   $$('[data-wai]', el).forEach(function(b){ b.onclick = function(){ aiWeekTitle(b.getAttribute('data-wai'), b); }; });
   if($('#aiAll')) $('#aiAll').onclick = function(){ aiMonth(empty ? 'puste' : 'wszystkie'); };
